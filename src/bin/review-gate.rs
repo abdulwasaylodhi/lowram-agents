@@ -1016,7 +1016,8 @@ mod tests {
                 .last()
                 .unwrap(),
         );
-        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        // not this checkout's own path: it may sit in a temp folder, which never counts
+        let file = top.join("some-project").join("Cargo.toml");
         assert!(counts_as_change(&file.to_string_lossy(), &top));
         assert!(counts_as_change("no-such-file", &top));
     }

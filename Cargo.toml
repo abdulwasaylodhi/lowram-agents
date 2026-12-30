@@ -1,6 +1,6 @@
 [package]
 name = "lowram-agents"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.89"
 description = "Run AI coding agents and heavy jobs on a small laptop: a RAM-aware job queue, an overnight Claude Code runner, and a review gate hook."

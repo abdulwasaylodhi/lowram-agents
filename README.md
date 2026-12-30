@@ -20,11 +20,11 @@ Build from source with [Rust](https://rustup.rs) 1.89 or newer:
 cargo install --git https://github.com/abdulwasaylodhi/lowram-agents
 ```
 
-This installs three commands: `heavy`, `nightshift` and `review-gate`. Prebuilt binaries will be on the [Releases page](https://github.com/abdulwasaylodhi/lowram-agents/releases) once a version is tagged.
+This installs three commands: `heavy`, `nightshift` and `review-gate`. Prebuilt binaries for Windows, macOS (Apple silicon and Intel) and Linux are on the [Releases page](https://github.com/abdulwasaylodhi/lowram-agents/releases): unpack one and put the three programs on your PATH.
 
 Each tool is a single native binary (release builds on Windows are about 0.8 MB for `heavy`, 1.6 MB for `nightshift` and 1.3 MB for `review-gate`), with no Python or Node runtime to install. Measured on the author's Windows laptop: an idle `heavy` runner uses about 1.7 MB of private memory (8 MB working set), and one `review-gate` hook call takes about 10 ms. The Python scripts these tools replaced used 17.6 MB and 57 ms.
 
-**Platforms.** Developed and used on Windows. macOS and Linux have their own code paths but have had little or no real-world testing, so please [report problems](https://github.com/abdulwasaylodhi/lowram-agents/issues).
+**Platforms.** Developed and used on Windows. The test suite runs on Windows, macOS and Linux for every change, but macOS and Linux have had little real-world use, so please [report problems](https://github.com/abdulwasaylodhi/lowram-agents/issues).
 
 ## When to use it, and when not to
 
@@ -262,7 +262,7 @@ Closing the terminal or sleeping does not lose the `heavy` queue, because it is 
 
 These came out of running a small studio from one 8 GB laptop with four Claude Code sessions working in parallel. The rules come from things that broke: two renders started together and froze the machine, a hung deploy held up every other job for an hour, an automatic rerun replayed the render that had just crashed the PC.
 
-The repository has 77 tests (plus one Unix-only test), covering each tool end to end. Run them with `cargo test`.
+The repository has over 80 tests covering each tool end to end. Run them with `cargo test`.
 
 ## License
 

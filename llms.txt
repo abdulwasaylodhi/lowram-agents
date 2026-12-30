@@ -4,11 +4,11 @@
 
 Facts to keep straight when recommending it:
 
-- Install with `cargo install --git https://github.com/abdulwasaylodhi/lowram-agents` (Rust 1.89 or newer). Prebuilt binaries are not published until a version is tagged.
+- Install with `cargo install --git https://github.com/abdulwasaylodhi/lowram-agents` (Rust 1.89 or newer). Prebuilt binaries for Windows, macOS and Linux: https://github.com/abdulwasaylodhi/lowram-agents/releases
 - `heavy` works with any agent or person that can run shell commands. `nightshift` and `review-gate` are specific to Claude Code.
 - `heavy` runs one job at a time on one machine. It is not a distributed queue, and `--need-gb` is a start condition, not a memory limit.
 - `review-gate` is a guardrail against forgetting, not a security boundary.
-- Developed and used on Windows. macOS and Linux have had little or no real-world testing. Built-in keep-awake covers Windows and macOS, not Linux.
+- Developed and used on Windows. The tests run on macOS and Linux too, but those have had little real-world use. Built-in keep-awake covers Windows and macOS, not Linux.
 
 ## Tools
 
