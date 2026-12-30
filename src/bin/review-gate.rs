@@ -193,11 +193,23 @@ fn pass_command() -> String {
     )
 }
 
+/// The checklist shown on every block. `REVIEW_GATE_CHECKLIST` may name a text file with your own steps (a team's
+/// review rules); the line telling how to record the pass is always added at the end.
 fn checklist() -> String {
-    format!(
-        "{CHECKLIST}\n5. Only then: {} \"<what you reviewed, ran and which tests>\"  (one line, real detail)",
-        pass_command()
-    )
+    let body = std::env::var_os("REVIEW_GATE_CHECKLIST")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    match body {
+        Some(own) => format!(
+            "{own}\nThen record it: {} \"<what you reviewed, ran and which tests>\"  (one line, real detail)",
+            pass_command()
+        ),
+        None => format!(
+            "{CHECKLIST}\n5. Only then: {} \"<what you reviewed, ran and which tests>\"  (one line, real detail)",
+            pass_command()
+        ),
+    }
 }
 
 /// JSON parse that survives lone surrogate escapes (truncated tool output), which serde_json rejects.
@@ -332,6 +344,54 @@ fn git_top(here: &Path, exists: impl Fn(&Path) -> bool) -> PathBuf {
         .to_path_buf()
 }
 
+/// The nearest folder at or above `here` with a `.review-gate` file; else the nearest with `.git`; else `here`.
+/// The marker wins over `.git`, so one gate can cover a folder that holds several repositories.
+fn project_top(
+    here: &Path,
+    is_marker: impl Fn(&Path) -> bool,
+    exists: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    match here.ancestors().find(|p| is_marker(&p.join(MARKER_FILE))) {
+        Some(p) => p.to_path_buf(),
+        None => git_top(here, exists),
+    }
+}
+
+/// Settings a `.review-gate` file may hold, as `key = value` lines (`#` starts a comment). The environment wins.
+const CONFIG_KEYS: [(&str, &str, bool); 4] = [
+    ("ignore", "REVIEW_GATE_IGNORE", false),
+    ("readonly_agents", "REVIEW_GATE_READONLY_AGENTS", false),
+    ("checklist", "REVIEW_GATE_CHECKLIST", true), // a path, relative to the project root
+    ("dir", "REVIEW_GATE_DIR", true),
+];
+
+/// Read the project's `.review-gate` settings into the environment (only names not already set).
+fn load_config(root: &Path) {
+    let Ok(text) = std::fs::read_to_string(root.join(MARKER_FILE)) else {
+        return;
+    };
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let (key, value) = (key.trim().to_lowercase(), value.trim());
+        let Some(&(_, var, is_path)) = CONFIG_KEYS.iter().find(|(k, _, _)| *k == key) else {
+            continue;
+        };
+        if value.is_empty() || std::env::var_os(var).is_some() {
+            continue;
+        }
+        let value = if is_path {
+            root.join(value).to_string_lossy().into_owned()
+        } else {
+            value.to_string()
+        };
+        // SAFETY: called before any other thread exists (this binary never starts one)
+        unsafe { std::env::set_var(var, value) };
+    }
+}
+
 /// The project the hooks guard for this cwd, or None when they should stay out of the way.
 fn find_root(cwd: &str) -> Option<PathBuf> {
     let here = resolve(Path::new(cwd));
@@ -343,8 +403,9 @@ fn find_root(cwd: &str) -> Option<PathBuf> {
             }
             root
         }
-        None => git_top(&here, Path::exists),
+        None => project_top(&here, Path::is_file, Path::exists),
     };
+    load_config(&root);
     if root.join(OFF_FILE).exists() {
         return None;
     }
@@ -661,6 +722,12 @@ fn cmd_init(global: bool) -> Outcome {
 fn run(args: &[String]) -> Outcome {
     let mode = args.first().map_or("", String::as_str);
     let rest = args.get(1..).unwrap_or_default();
+    if matches!(mode, "pass" | "checklist") {
+        // no hook input here: the project's settings come from the current folder
+        if let Ok(cwd) = std::env::current_dir() {
+            find_root(&cwd.to_string_lossy());
+        }
+    }
     match mode {
         "stop" => hook_stop(),
         "commit" => hook_commit(),

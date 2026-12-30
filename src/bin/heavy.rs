@@ -44,7 +44,8 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 const KEEP_FINISHED: usize = 50;
 const MAX_RERUNS: u32 = 3;
 const SLEEP_GAP: f64 = 60.0; // a tick gap longer than this means the machine slept
-/// How often a running job is checked (3 s; `HEAVY_TICK_MS` shortens it, for tests). Idle polling is 5/3 of it.
+/// How often a running job's bookkeeping runs (3 s; `HEAVY_TICK_MS` shortens it, for tests). An idle runner looks
+/// for new work every third of it (1 s), and a job ending is noticed within 0.25 s.
 fn tick_len() -> Duration {
     let ms = std::env::var("HEAVY_TICK_MS")
         .ok()
@@ -221,10 +222,16 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> std::io::Result<R> {
         return Err(std::io::Error::other("queue lock busy for 30 s"));
     }
     let qfile = dir.join("queue.json");
-    let mut s: State = fs::read(&qfile)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
+    let before = fs::read(&qfile).ok();
+    let mut s: State = match &before {
+        None => State::default(),
+        Some(b) => serde_json::from_slice(b).unwrap_or_else(|_| {
+            // never overwrite a queue we can't read: keep it beside the fresh one for a human to look at
+            let keep = dir.join(format!("queue.json.unreadable-{}", now() as u64));
+            let _ = fs::write(&keep, b);
+            State::default()
+        }),
+    };
     let out = f(&mut s);
     let finished: Vec<u64> = s
         .jobs
@@ -239,8 +246,12 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> std::io::Result<R> {
             .collect();
         s.jobs.retain(|j| !drop.contains(&j.id));
     }
+    let bytes = serde_json::to_vec_pretty(&s)?;
+    if before.as_deref() == Some(&bytes[..]) {
+        return Ok(out); // unchanged (the idle runner checks every second): no disk write
+    }
     let tmp = dir.join(format!("queue.json.{}.tmp", std::process::id()));
-    fs::write(&tmp, serde_json::to_vec_pretty(&s)?)?;
+    fs::write(&tmp, &bytes)?;
     // a reader (antivirus, an editor) holding queue.json open makes the replace fail for a moment on Windows
     let mut tries = 0;
     loop {
@@ -956,7 +967,16 @@ fn watch(job: Job, mut w: Watched, wake: &mut Wake) {
             }
         }
         tick += 1;
-        sleep(tick_len());
+        // bookkeeping runs once a tick, but notice the job ending within a quarter second
+        let slice = Duration::from_millis(250).min(tick_len());
+        let mut waited = Duration::ZERO;
+        while waited < tick_len() {
+            sleep(slice);
+            waited += slice;
+            if w.code().is_some() {
+                break;
+            }
+        }
         let t = now();
         if t - last > SLEEP_GAP {
             slept = true;
@@ -1191,7 +1211,7 @@ fn runner() {
                     rlog("runner leaves: nothing queued");
                     return;
                 }
-                sleep(tick_len() * 5 / 3);
+                sleep(tick_len() / 3); // an idle runner only reads a small file: picking up new work fast is worth it
             }
         }
     }
@@ -1260,6 +1280,8 @@ fn show() {
     for j in fin.iter().rev().take(5).rev() {
         let st = if j.status == Status::Done {
             "done"
+        } else if j.cancelled {
+            "cancelled"
         } else {
             "failed"
         };
@@ -1279,9 +1301,14 @@ fn show() {
         }
     );
     println!("queue folder: {}", home().display());
-    if !alive && !que.is_empty() {
-        start_runner(); // e.g. after a reboot: looking at the queue is enough to get it moving again
-        println!("(started a runner for the {} queued job(s))", que.len());
+    // e.g. after a reboot: looking at the queue is enough to get it moving again, including a job that was running
+    // when the machine went down (the new runner puts it back at the front)
+    if !alive && (!que.is_empty() || !run.is_empty()) {
+        start_runner();
+        println!(
+            "(started a runner for the {} unfinished job(s))",
+            que.len() + run.len()
+        );
     }
 }
 

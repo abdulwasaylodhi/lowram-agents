@@ -556,3 +556,70 @@ fn init_prints_hooks_json() {
         assert!(!s.proj.join(".claude").exists());
     }
 }
+
+#[test]
+fn a_custom_checklist_file_replaces_the_default_steps() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("gate-checklist-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("checklist.txt");
+    std::fs::write(
+        &file,
+        "1. Click through it at phone width.\n2. Check the Arabic layout.\n",
+    )
+    .unwrap();
+    let out = Command::new(BIN)
+        .arg("checklist")
+        .env("REVIEW_GATE_CHECKLIST", &file)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("phone width") && text.contains("Arabic layout"),
+        "{text}"
+    );
+    assert!(
+        text.contains(" pass \""),
+        "the pass line is still added: {text}"
+    );
+    assert!(
+        !text.contains("hostile reviewer"),
+        "default steps replaced: {text}"
+    );
+    let missing = Command::new(BIN)
+        .arg("checklist")
+        .env("REVIEW_GATE_CHECKLIST", dir.join("nope.txt"))
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&missing.stdout).contains("hostile reviewer"),
+        "a missing file falls back to the default"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_review_gate_file_covers_a_folder_of_repos_and_holds_its_settings() {
+    // a workspace folder with nested repositories: the marker above them is the root, not the nearest .git
+    let mut s = Session::new();
+    let outer = s.tmp.clone();
+    std::fs::write(
+        outer.join(".review-gate"),
+        "# workspace settings\nignore = generated\nchecklist = list.txt\n",
+    )
+    .unwrap();
+    std::fs::write(outer.join("list.txt"), "1. Check it at phone width.").unwrap();
+    s.edit_at(&outer.join("generated").join("graph.json"));
+    assert!(
+        !s.stop_blocks(),
+        "an ignored folder from the settings file does not count"
+    );
+    s.edit_at(&outer.join("tools").join("x.rs"));
+    let reason = s
+        .send("stop", s.input("", &s.proj).to_string().as_bytes())
+        .expect("an edit beside the nested repo, inside the marked folder, counts");
+    assert!(
+        reason.contains("phone width"),
+        "the settings file's checklist is used: {reason}"
+    );
+}

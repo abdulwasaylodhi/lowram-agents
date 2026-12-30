@@ -339,3 +339,77 @@ fn the_queue_folder_is_private_to_the_user() {
     let mode = std::fs::metadata(&q.home).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o700, "queue folder mode {mode:o}");
 }
+
+#[test]
+fn an_unreadable_queue_file_is_kept_not_overwritten() {
+    let q = Queue::new("corrupt");
+    std::fs::write(q.home.join("queue.json"), b"{ not json").unwrap();
+    q.run(&["--list"]);
+    let kept: Vec<_> = std::fs::read_dir(&q.home)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("queue.json.unreadable-")
+        })
+        .collect();
+    assert_eq!(kept.len(), 1, "the broken queue was kept aside");
+    assert_eq!(std::fs::read(kept[0].path()).unwrap(), b"{ not json");
+}
+
+#[test]
+fn a_cancelled_job_is_listed_as_cancelled() {
+    let q = Queue::new("cancelled");
+    add(&q, &["--need-gb", "100000", "--no-wait"], &sh("exit 0"));
+    q.run(&["--cancel", "1"]);
+    let list = text(&q.run(&["--list"]));
+    assert!(list.contains("-> cancelled"), "{list}");
+}
+
+#[test]
+fn looking_at_the_queue_after_a_reboot_resumes_the_job_that_was_running() {
+    let q = Queue::new("reboot");
+    let cmd = serde_json::to_value(sh("echo resumed")).unwrap();
+    let cwd = q.home.to_string_lossy().into_owned();
+    // started just now: an old start time would (rightly) be marked suspect by a real crash in the Windows log
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let state = serde_json::json!({"next_id": 2, "jobs": [{
+        "id": 1, "cmd": cmd, "cwd": cwd, "need_gb": 0.0, "added": 1.0, "status": "running",
+        "pid": 4_000_000u32, "started": now, "attempts": 0
+    }]});
+    std::fs::write(
+        q.home.join("queue.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    let list = text(&q.run(&["--list"]));
+    assert!(list.contains("started a runner"), "{list}");
+    q.wait_for("the cut-off job to be rerun", 30, |q| {
+        q.job(1)["status"] == "done"
+    });
+    assert_eq!(q.job(1)["attempts"], 1);
+}
+
+#[test]
+fn a_short_job_finishes_without_long_waits() {
+    // a 2 s job took 13 s end to end when the runner polled every 5 s and the watcher every 3 s
+    let q = Queue::new("fast");
+    let t = Instant::now();
+    let o = q
+        .cmd()
+        .env_remove("HEAVY_TICK_MS") // the real default timing
+        .args(["--need-gb", "0", "--"])
+        .args(sh("exit 0"))
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(
+        t.elapsed() < Duration::from_secs(6),
+        "took {:?}",
+        t.elapsed()
+    );
+}

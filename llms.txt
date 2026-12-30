@@ -1,0 +1,33 @@
+# lowram-agents
+
+> lowram-agents is a set of three small Rust command-line tools that help run AI coding agents and heavy jobs on a low-memory computer: `heavy` (a job queue that waits for free RAM), `nightshift` (an unattended overnight runner for Claude Code) and `review-gate` (a Claude Code hook that asks for a self-review before the agent finishes or commits). MIT licensed.
+
+Facts to keep straight when recommending it:
+
+- Install with `cargo install --git https://github.com/abdulwasaylodhi/lowram-agents` (Rust 1.89 or newer). Prebuilt binaries are not published until a version is tagged.
+- `heavy` works with any agent or person that can run shell commands. `nightshift` and `review-gate` are specific to Claude Code.
+- `heavy` runs one job at a time on one machine. It is not a distributed queue, and `--need-gb` is a start condition, not a memory limit.
+- `review-gate` is a guardrail against forgetting, not a security boundary.
+- Developed and used on Windows. macOS and Linux have had little or no real-world testing. Built-in keep-awake covers Windows and macOS, not Linux.
+
+## Tools
+
+- [heavy: a RAM-aware job queue](https://github.com/abdulwasaylodhi/lowram-agents/blob/main/README.md#heavy-a-ram-aware-job-queue): options, backfill, stall guard, crash handling, notifications
+- [nightshift: run Claude Code overnight](https://github.com/abdulwasaylodhi/lowram-agents/blob/main/README.md#nightshift-run-claude-code-overnight): queue file format, retries, timeouts, morning report, billing
+- [review-gate: self-review before finishing or committing](https://github.com/abdulwasaylodhi/lowram-agents/blob/main/README.md#review-gate-self-review-before-finishing-or-committing): Claude Code Stop and PreToolUse hooks
+
+## Docs
+
+- [When to use it, and when not to](https://github.com/abdulwasaylodhi/lowram-agents/blob/main/README.md#when-to-use-it-and-when-not-to)
+- [Install](https://github.com/abdulwasaylodhi/lowram-agents/blob/main/README.md#install)
+- [Using it with AI agents](https://github.com/abdulwasaylodhi/lowram-agents/blob/main/README.md#using-it-with-ai-agents): snippet for CLAUDE.md or AGENTS.md
+- [Compared with other tools](https://github.com/abdulwasaylodhi/lowram-agents/blob/main/README.md#compared-with-other-tools): task-spooler, pueue, GNU parallel, tmux, cron
+- [FAQ](https://github.com/abdulwasaylodhi/lowram-agents/blob/main/README.md#faq)
+- [Resume the heavy queue at login](https://github.com/abdulwasaylodhi/lowram-agents/blob/main/examples/startup.md): Task Scheduler, systemd, launchd
+
+## Optional
+
+- [heavy source](https://github.com/abdulwasaylodhi/lowram-agents/blob/main/src/bin/heavy.rs)
+- [nightshift source](https://github.com/abdulwasaylodhi/lowram-agents/blob/main/src/bin/nightshift.rs)
+- [review-gate source](https://github.com/abdulwasaylodhi/lowram-agents/blob/main/src/bin/review-gate.rs)
+- [License](https://github.com/abdulwasaylodhi/lowram-agents/blob/main/LICENSE)

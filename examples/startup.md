@@ -1,6 +1,6 @@
 # Resume the heavy queue at login
 
-Any `heavy` command starts the runner when it isn't running, `heavy --list` included. If you want queued jobs to resume on their own after a reboot, start the runner at login. Only one runner ever runs: extra starts exit at once. A runner with nothing to do leaves after 30 minutes (`HEAVY_IDLE_EXIT_SEC`).
+Adding a job, or running `heavy --list` while unfinished jobs exist, starts the runner when it is not running; after a reboot that also resumes the job that was running when the machine went down. If you want queued jobs to resume on their own without typing anything, start the runner at login. Only one runner ever runs: extra starts exit at once. A runner with nothing to do leaves after 30 minutes (`HEAVY_IDLE_EXIT_SEC`).
 
 ## Windows (Task Scheduler)
 
