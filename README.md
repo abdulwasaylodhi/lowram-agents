@@ -187,7 +187,8 @@ Details:
   ```
 
 - A `.review-gate-off` file in the project root turns it off there. With `REVIEW_GATE_ONLY_WITH_MARKER=1` it acts only in projects that contain a `.review-gate` file.
-- It is built not to trap a session: after 4 stop blocks in a row it lets go, and an error inside the gate allows the action.
+- A subagent running in the background counts when it reports back, not while it is still working.
+- It is built not to trap a session: after 2 stop blocks in a row it lets go, and an error inside the gate allows the action.
 - Edits made through the shell (`sed`, redirects, formatters) are not seen, and commits you make in your own terminal are not affected.
 - Its log (`~/.claude/review-gate/`) stores pass notes, folder paths and the first 200 characters of blocked commit commands.
 

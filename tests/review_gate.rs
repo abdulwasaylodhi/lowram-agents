@@ -94,6 +94,8 @@ impl Session {
             .args(args)
             .current_dir(&self.proj)
             .env("REVIEW_GATE_DIR", &self.state)
+            // a .review-gate file somewhere above this checkout must not become the test project's root
+            .env("REVIEW_GATE_CEILING", &self.tmp)
             .env("HOME", &home)
             .env("USERPROFILE", &home)
             .envs(self.env.iter().map(|(k, v)| (*k, v.as_str())))
@@ -423,7 +425,7 @@ fn only_with_marker() {
 }
 
 #[test]
-fn loop_guard_lets_go_after_four_blocks() {
+fn loop_guard_lets_go_after_two_blocks() {
     let mut s = Session::new();
     s.edit();
     let got: Vec<bool> = (0..6)
@@ -433,7 +435,7 @@ fn loop_guard_lets_go_after_four_blocks() {
             s.send("stop", input.to_string().as_bytes()).is_some()
         })
         .collect();
-    assert_eq!(got, [true, true, true, true, false, true]);
+    assert_eq!(got, [true, true, false, true, true, false]);
 }
 
 #[test]
@@ -622,4 +624,61 @@ fn a_review_gate_file_covers_a_folder_of_repos_and_holds_its_settings() {
         reason.contains("phone width"),
         "the settings file's checklist is used: {reason}"
     );
+}
+
+#[test]
+fn a_background_agent_counts_when_it_reports_back_not_while_it_works() {
+    // the hook blocked four times in a row while two agents were still working and there was nothing to review yet
+    let started = "Async agent launched successfully. (internal)\nagentId: abc123 (internal ID)";
+    let note = "<task-notification>\n<task-id>abc123</task-id>\n<status>completed</status>\n</task-notification>";
+    let mut s = Session::new();
+    s.use_tool("Agent", json!({"prompt": "build it"}), started, false);
+    assert!(!s.stop_blocks(), "still working: nothing to review");
+    // a tool that merely prints such a text is not the agent reporting back
+    s.bash("grep x log", note, false);
+    assert!(!s.stop_blocks(), "quoted notification ignored");
+    s.lines.push(
+        json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": note}})
+            .to_string(),
+    );
+    std::fs::write(&s.transcript, s.lines.join("\n")).unwrap();
+    assert!(s.stop_blocks(), "it reported back: its work needs a review");
+    assert!(s.commit_blocks("git commit -m x"));
+    s.passed(&pass_cmd());
+    assert!(!s.stop_blocks());
+    // resumed and finished again, reported as a plain user message this time
+    s.lines
+        .push(json!({"type": "user", "message": {"content": note}}).to_string());
+    std::fs::write(&s.transcript, s.lines.join("\n")).unwrap();
+    assert!(
+        s.stop_blocks(),
+        "a second round of work needs a second review"
+    );
+}
+
+#[test]
+fn a_read_only_background_agent_never_counts() {
+    let mut s = Session::new();
+    s.use_tool(
+        "Agent",
+        json!({"subagent_type": "Explore", "prompt": "find"}),
+        "Async agent launched successfully.\nagentId: ro1 (internal ID)",
+        false,
+    );
+    let note = "<task-notification>\n<task-id>ro1</task-id>\n</task-notification>";
+    s.lines
+        .push(json!({"type": "attachment", "attachment": {"prompt": note}}).to_string());
+    std::fs::write(&s.transcript, s.lines.join("\n")).unwrap();
+    assert!(!s.stop_blocks());
+}
+
+#[test]
+fn an_off_file_in_a_nested_repo_works_under_a_marked_workspace() {
+    let mut s = Session::new();
+    std::fs::write(s.tmp.join(".review-gate"), "").unwrap();
+    s.edit();
+    assert!(s.stop_blocks());
+    std::fs::write(s.proj.join(".review-gate-off"), "").unwrap();
+    assert!(!s.stop_blocks(), "off in the repo he works in");
+    assert!(s.stop_in(&s.tmp), "still on for the rest of the workspace");
 }

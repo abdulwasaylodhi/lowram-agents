@@ -28,13 +28,16 @@ How detection works:
   The hooks read the session's own transcript.
   A change is an Edit / Write / MultiEdit / NotebookEdit of a file inside the project, or a subagent that can edit
   files. Edits made by shell commands (sed, redirects, formatters) are NOT seen.
+  A background subagent counts when it reports back, not while it is still working.
   A pass is a successful `review-gate pass` call whose output contains "REVIEW PASS RECORDED". A note that is too
   short is refused and does not count.
 
 Project:
   The root is the git top-level of the hook's `cwd` (the nearest folder holding `.git`), or the `cwd` itself.
   REVIEW_GATE_ROOT overrides it; the hooks then only act while `cwd` is inside it.
-  A `.review-gate-off` file in the root turns the hooks off there.
+  A `.review-gate` file marks a root too and wins over `.git`; REVIEW_GATE_CEILING names the topmost folder to look
+  for one in.
+  A `.review-gate-off` file in the root, or in a nested folder, turns the hooks off there.
   With REVIEW_GATE_ONLY_WITH_MARKER=1 the hooks act only in roots holding a `.review-gate` file (opt-in).
 
 Never counted as changes: `.claude/projects` (memory), `.git`, `node_modules`, OS temp folders, and any path
@@ -42,19 +45,21 @@ containing one of the comma-separated substrings in REVIEW_GATE_IGNORE (case-ins
 REVIEW_GATE_READONLY_AGENTS adds comma-separated subagent types that cannot edit.
 Log and state live in REVIEW_GATE_DIR (default ~/.claude/review-gate), never in your repository.
 
-Loop guard: after 4 stop blocks in a row the session is let go (and logged). The count, not the hook input's
+Loop guard: after 2 stop blocks in a row the session is let go (and logged). The count, not the hook input's
 `stop_hook_active`, decides this. `stop_hook_active` is only used when the count cannot be saved: then the gate
 blocks once and lets the next stop through, so it cannot loop forever.
 
 This is a guardrail against forgetting, not a security boundary."#;
 
-const MAX_STOP_BLOCKS: u64 = 4;
+const MAX_STOP_BLOCKS: u64 = 2;
 const MIN_NOTE: usize = 60;
 const RECORDED: &str = "REVIEW PASS RECORDED";
 const OFF_FILE: &str = ".review-gate-off";
 const MARKER_FILE: &str = ".review-gate";
 
 const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "NotebookEdit", "MultiEdit"];
+const ASYNC_AGENT: &str = "Async agent launched"; // how a background subagent's tool result starts
+const AGENT_DONE: &str = "agent-finished"; // our own event, placed where a background subagent reported back
 const AGENT_TOOLS: [&str; 2] = ["Agent", "Task"]; // "Task" is the older name of the subagent tool
 const READONLY_AGENTS: [&str; 5] = [
     "explore",
@@ -81,7 +86,16 @@ static COMMIT: LazyLock<Regex> = LazyLock::new(|| {
         r#"(?m)(?:^|[;&|({`]|\bthen\b|\bdo\b)[ \t]*git(?:\.exe)?(?:\s+-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|\s+--?[\w.-]+(?:=\S+)?)*\s+commit\b"#,
     )
 });
-static QUOTED: LazyLock<Regex> = LazyLock::new(|| re(r#""(?:[^"\\\n]|\\.)*"|'[^'\n]*'"#));
+// double-quoted text may span lines; single quotes stay on one line (an apostrophe in a comment is not a quote)
+static QUOTED: LazyLock<Regex> = LazyLock::new(|| re(r#"(?s)"(?:[^"\\]|\\.)*"|'[^'\n]*'"#));
+// a heredoc or here-string handed to a shell is code that runs, not text
+static FED_TO_SHELL: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r#"(?i)\b(?:ba|z|da|k|s)?sh(?:\.exe)?\b[^\n|;&]*<<|<<[^\n]*\|\s*(?:ba|z|da|k)?sh\b|\b(?:iex|invoke-expression|pwsh|powershell)\b[^\n]*(?:<<|@['"])|\n['"]@\s*\|\s*(?:iex|invoke-expression|pwsh|powershell)\b"#,
+    )
+});
+static AGENT_ID: LazyLock<Regex> = LazyLock::new(|| re(r"agentId: ([A-Za-z0-9_-]+)"));
+static TASK_ID: LazyLock<Regex> = LazyLock::new(|| re(r"<task-id>([A-Za-z0-9_-]+)</task-id>"));
 // the boundaries around the program and `pass` stand in for lookarounds, which the regex crate does not have
 static PASS: LazyLock<Regex> = LazyLock::new(|| {
     re(
@@ -98,9 +112,15 @@ static HERESTRING: LazyLock<Regex> = // PowerShell @' ... '@
     LazyLock::new(|| re(r#"(?s)@'[ \t]*\r?\n.*?\r?\n'@|@"[ \t]*\r?\n.*?\r?\n"@"#));
 static SURROGATE: LazyLock<Regex> = LazyLock::new(|| re(r"\\u[dD][89a-fA-F][0-9a-fA-F]{2}"));
 
-/// A real `git commit` in a shell command (quoted text, e.g. a message or an echo, never counts).
+/// A real `git commit` in a shell command (text, e.g. a message, an echo, a script written to a file or release
+/// notes, never counts).
 fn is_commit(cmd: &str) -> bool {
-    COMMIT.is_match(&QUOTED.replace_all(cmd, "\"\""))
+    let text = if FED_TO_SHELL.is_match(cmd) {
+        cmd.to_string()
+    } else {
+        strip_heredocs(&HERESTRING.replace_all(cmd, "\"\""))
+    };
+    COMMIT.is_match(&QUOTED.replace_all(&text, "\"\""))
 }
 
 /// Drop heredoc bodies. The rest of the opening line stays; an unterminated `<<X` is left alone.
@@ -345,13 +365,19 @@ fn git_top(here: &Path, exists: impl Fn(&Path) -> bool) -> PathBuf {
 }
 
 /// The nearest folder at or above `here` with a `.review-gate` file; else the nearest with `.git`; else `here`.
-/// The marker wins over `.git`, so one gate can cover a folder that holds several repositories.
+/// The marker wins over `.git`, so one gate can cover a folder that holds several repositories. Folders above
+/// `ceiling` are not looked at.
 fn project_top(
     here: &Path,
+    ceiling: Option<&Path>,
     is_marker: impl Fn(&Path) -> bool,
     exists: impl Fn(&Path) -> bool,
 ) -> PathBuf {
-    match here.ancestors().find(|p| is_marker(&p.join(MARKER_FILE))) {
+    let within = |p: &Path| ceiling.is_none_or(|top| is_within(p, top));
+    match here
+        .ancestors()
+        .find(|p| within(p) && is_marker(&p.join(MARKER_FILE)))
+    {
         Some(p) => p.to_path_buf(),
         None => git_top(here, exists),
     }
@@ -403,10 +429,19 @@ fn find_root(cwd: &str) -> Option<PathBuf> {
             }
             root
         }
-        None => project_top(&here, Path::is_file, Path::exists),
+        None => {
+            let ceiling = std::env::var_os("REVIEW_GATE_CEILING").filter(|v| !v.is_empty());
+            let ceiling = ceiling.map(|c| resolve(Path::new(&c)));
+            project_top(&here, ceiling.as_deref(), Path::is_file, Path::exists)
+        }
     };
     load_config(&root);
-    if root.join(OFF_FILE).exists() {
+    // off in the project itself, or in the nested repository he is working in
+    let off = here
+        .ancestors()
+        .take_while(|p| is_within(p, &root))
+        .any(|p| p.join(OFF_FILE).exists());
+    if off {
         return None;
     }
     let opt_in = std::env::var("REVIEW_GATE_ONLY_WITH_MARKER").is_ok_and(|v| v == "1");
@@ -475,14 +510,36 @@ struct Event {
     ok: bool,
 }
 
+/// Texts in which the harness itself reports a finished background task (never a tool's output quoting one).
+fn notification_texts(entry: &Value) -> Vec<String> {
+    let texts: Vec<&str> = match entry["type"].as_str() {
+        Some("attachment") => entry["attachment"]["prompt"].as_str().into_iter().collect(),
+        Some("user") => match &entry["message"]["content"] {
+            Value::String(text) => vec![text.as_str()],
+            Value::Array(blocks) => blocks.iter().filter_map(|b| b["text"].as_str()).collect(),
+            _ => vec![],
+        },
+        _ => vec![],
+    };
+    texts
+        .into_iter()
+        .filter(|t| t.contains("<task-notification>"))
+        .map(str::to_string)
+        .collect()
+}
+
 /// Ordered tool events of the main session.
 fn events(transcript: &str, root: &Path) -> Vec<Event> {
     let mut uses: Vec<Value> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut errors: HashMap<String, bool> = HashMap::new();
     let mut recorded: HashSet<String> = HashSet::new();
+    let mut background: HashMap<String, String> = HashMap::new(); // agent id -> the tool call that started it
     for line in transcript.lines() {
-        if !line.contains("\"tool_use") && !line.contains("\"tool_result\"") {
+        if !line.contains("\"tool_use")
+            && !line.contains("\"tool_result\"")
+            && !line.contains("<task-notification>")
+        {
             continue; // most lines are text/thinking: skip the JSON parse
         }
         let Some(mut entry) = parse_json(line) else {
@@ -492,6 +549,14 @@ fn events(transcript: &str, root: &Path) -> Vec<Event> {
             continue;
         }
         let entry_type = entry["type"].as_str().unwrap_or("").to_string();
+        for text in notification_texts(&entry) {
+            for found in TASK_ID.captures_iter(&text) {
+                if let Some(call) = background.get(&found[1]) {
+                    let id = format!("{call}-done-{}", uses.len());
+                    uses.push(json!({"name": AGENT_DONE, "id": id, "started_by": call}));
+                }
+            }
+        }
         let Some(Value::Array(content)) = entry
             .get_mut("message")
             .and_then(|m| m.get_mut("content"))
@@ -508,13 +573,21 @@ fn events(transcript: &str, root: &Path) -> Vec<Event> {
                 }
                 ("user", Some("tool_result")) => {
                     let id = block["tool_use_id"].as_str().unwrap_or("").to_string();
-                    let found = match &block["content"] {
-                        Value::String(text) => text.contains(RECORDED),
+                    let text = match &block["content"] {
+                        Value::String(text) => text.clone(),
                         Value::Array(parts) => parts
                             .iter()
-                            .any(|p| p["text"].as_str().is_some_and(|t| t.contains(RECORDED))),
-                        _ => false,
+                            .filter_map(|p| p["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                        _ => String::new(),
                     };
+                    let found = text.contains(RECORDED);
+                    if text.starts_with(ASYNC_AGENT)
+                        && let Some(agent) = AGENT_ID.captures(&text)
+                    {
+                        background.insert(agent[1].to_string(), id.clone());
+                    }
                     errors.insert(id.clone(), block["is_error"].as_bool().unwrap_or(false));
                     if found {
                         recorded.insert(id);
@@ -526,6 +599,14 @@ fn events(transcript: &str, root: &Path) -> Vec<Event> {
     }
 
     let readonly = env_list("REVIEW_GATE_READONLY_AGENTS");
+    let can_edit = |input: &Value| {
+        let agent = input["subagent_type"]
+            .as_str()
+            .unwrap_or("general-purpose")
+            .to_lowercase();
+        !READONLY_AGENTS.contains(&agent.as_str()) && !readonly.contains(&agent)
+    };
+    let in_background: HashSet<&String> = background.values().collect();
     let mut out = Vec::new();
     for (index, tool) in uses.iter().enumerate() {
         let name = tool["name"].as_str().unwrap_or("");
@@ -538,11 +619,11 @@ fn events(transcript: &str, root: &Path) -> Vec<Event> {
             path.is_some_and(|p| counts_as_change(p, root))
                 .then_some(Kind::Edit)
         } else if AGENT_TOOLS.contains(&name) {
-            let agent = input["subagent_type"]
-                .as_str()
-                .unwrap_or("general-purpose")
-                .to_lowercase();
-            (!READONLY_AGENTS.contains(&agent.as_str()) && !readonly.contains(&agent))
+            (can_edit(input) && !in_background.contains(&id)).then_some(Kind::Edit)
+        } else if name == AGENT_DONE {
+            uses.iter()
+                .find(|u| u["id"] == tool["started_by"])
+                .is_some_and(|u| can_edit(&u["input"]))
                 .then_some(Kind::Edit)
         } else if name == "Bash" || name == "PowerShell" {
             let cmd = input["command"].as_str().unwrap_or("");
@@ -805,6 +886,26 @@ mod tests {
             ("echo 'git commit'", false),
             ("git log -1 \"--format=; git commit\"", false),
             ("git commit-tree HEAD", true), // \b before "-": counted, erring on the side of a review
+            // release notes and scripts that only mention it
+            (
+                "gh release create v1 --notes \"$(cat <<'EOF'\n- blocks `git commit` until reviewed\nEOF\n)\"",
+                false,
+            ),
+            ("python - <<'EOF'\ns = 1\ngit commit\nEOF", false),
+            (
+                "gh pr create --body \"first line\ngit commit is blocked\"",
+                false,
+            ),
+            (
+                "$n = @'\ngit commit is blocked\n'@\ngh release create v1 --notes $n",
+                false,
+            ),
+            // but these run it
+            ("git commit -F - <<'EOF'\nmessage\nEOF", true),
+            ("cat > f <<'EOF'\ntext\nEOF\ngit commit -am x", true),
+            ("bash <<'EOF'\ngit commit -m x\nEOF", true),
+            ("cat <<'EOF' | sh\ngit commit -m x\nEOF", true),
+            ("# don't stop\ngit commit -m 'x'", true),
         ] {
             assert_eq!(is_commit(cmd), want, "{cmd}");
         }
