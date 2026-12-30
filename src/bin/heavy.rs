@@ -41,6 +41,13 @@ use std::thread::sleep;
 use std::time::Duration;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
+/// Like std's, but a reader that stops early (`heavy --list | head`) ends the output, not the program.
+macro_rules! println {
+    ($($arg:tt)*) => {{
+        let _ = writeln!(std::io::stdout(), $($arg)*);
+    }};
+}
+
 const KEEP_FINISHED: usize = 50;
 const MAX_RERUNS: u32 = 3;
 const SLEEP_GAP: f64 = 60.0; // a tick gap longer than this means the machine slept

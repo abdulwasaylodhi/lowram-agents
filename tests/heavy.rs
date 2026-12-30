@@ -413,3 +413,19 @@ fn a_short_job_finishes_without_long_waits() {
         t.elapsed()
     );
 }
+
+#[test]
+fn a_reader_that_stops_early_does_not_crash_the_list() {
+    // `heavy --list | head` panicked with "failed printing to stdout"
+    let q = Queue::new("pipe");
+    let mut child = q
+        .cmd()
+        .arg("--list")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take()); // the reader is gone before anything is printed
+    let o = child.wait_with_output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+}
